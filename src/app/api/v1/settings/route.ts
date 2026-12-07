@@ -145,8 +145,8 @@ export async function PATCH(req: NextRequest) {
     const body = patchSettingsSchema.parse(await req.json());
 
     if (body.action === "RUN_OUTBOX") {
-      await requireStaffPermission("policy:manage");
-      const result = await processOutboxBatch(20);
+      const session = await requireStaffPermission("policy:manage");
+      const result = await processOutboxBatch(20, session.organizationId);
       return NextResponse.json({ outboxResult: result });
     }
 

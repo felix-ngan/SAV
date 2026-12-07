@@ -4,6 +4,7 @@ import { z } from "zod";
 import { confirmOrderVerificationOtp } from "@/infrastructure/auth/portal-auth";
 import { ensureDbReady } from "@/infrastructure/db/client";
 import * as schema from "@/infrastructure/db/schema";
+import { checkRateLimit } from "@/infrastructure/security/rate-limit";
 import { handleApiError } from "../../../../_helpers";
 
 const confirmOtpSchema = z.object({
@@ -18,6 +19,14 @@ export async function POST(
 ) {
   try {
     const { orgSlug } = await context.params;
+    const ip = req.headers.get("x-forwarded-for") ?? "local";
+    const limit = checkRateLimit(`otp-confirm:${orgSlug}:${ip}`, 10, 60_000);
+    if (!limit.allowed) {
+      return NextResponse.json(
+        { error: "Trop de tentatives de validation de code." },
+        { status: 429, headers: { "Retry-After": String(limit.retryAfterSeconds) } }
+      );
+    }
     const body = confirmOtpSchema.parse(await req.json());
 
     const confirmed = await confirmOrderVerificationOtp({

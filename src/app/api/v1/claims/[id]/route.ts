@@ -31,6 +31,7 @@ export async function GET(
       return NextResponse.json({ error: "Dossier introuvable." }, { status: 404 });
     }
 
+    const orgId = session.organizationId;
     const [
       items,
       orderRows,
@@ -43,51 +44,68 @@ export async function GET(
       claimAssessments,
       timeline,
     ] = await Promise.all([
-      db.select().from(schema.claimItems).where(eq(schema.claimItems.claimId, claim.id)),
+      db
+        .select()
+        .from(schema.claimItems)
+        .where(and(eq(schema.claimItems.claimId, claim.id), eq(schema.claimItems.organizationId, orgId))),
       claim.orderId
-        ? db.select().from(schema.orders).where(eq(schema.orders.id, claim.orderId)).limit(1)
+        ? db
+            .select()
+            .from(schema.orders)
+            .where(and(eq(schema.orders.id, claim.orderId), eq(schema.orders.organizationId, orgId)))
+            .limit(1)
         : Promise.resolve([]),
       claim.policyVersionId
         ? db
             .select()
             .from(schema.policyVersions)
-            .where(eq(schema.policyVersions.id, claim.policyVersionId))
+            .where(
+              and(
+                eq(schema.policyVersions.id, claim.policyVersionId),
+                eq(schema.policyVersions.organizationId, orgId)
+              )
+            )
             .limit(1)
         : Promise.resolve([]),
       db
         .select()
         .from(schema.attachments)
-        .where(eq(schema.attachments.claimId, claim.id))
+        .where(and(eq(schema.attachments.claimId, claim.id), eq(schema.attachments.organizationId, orgId)))
         .orderBy(desc(schema.attachments.createdAt)),
       db
         .select()
         .from(schema.messages)
-        .where(eq(schema.messages.claimId, claim.id))
+        .where(and(eq(schema.messages.claimId, claim.id), eq(schema.messages.organizationId, orgId)))
         .orderBy(asc(schema.messages.createdAt)),
       db
         .select()
         .from(schema.decisions)
-        .where(eq(schema.decisions.claimId, claim.id))
+        .where(and(eq(schema.decisions.claimId, claim.id), eq(schema.decisions.organizationId, orgId)))
         .orderBy(desc(schema.decisions.versionNo)),
       db
         .select()
         .from(schema.resolutionActions)
-        .where(eq(schema.resolutionActions.claimId, claim.id))
+        .where(
+          and(
+            eq(schema.resolutionActions.claimId, claim.id),
+            eq(schema.resolutionActions.organizationId, orgId)
+          )
+        )
         .orderBy(desc(schema.resolutionActions.createdAt)),
       db
         .select()
         .from(schema.claimCosts)
-        .where(eq(schema.claimCosts.claimId, claim.id))
+        .where(and(eq(schema.claimCosts.claimId, claim.id), eq(schema.claimCosts.organizationId, orgId)))
         .orderBy(desc(schema.claimCosts.createdAt)),
       db
         .select()
         .from(schema.assessments)
-        .where(eq(schema.assessments.claimId, claim.id))
+        .where(and(eq(schema.assessments.claimId, claim.id), eq(schema.assessments.organizationId, orgId)))
         .orderBy(desc(schema.assessments.createdAt)),
       db
         .select()
         .from(schema.auditEvents)
-        .where(eq(schema.auditEvents.claimId, claim.id))
+        .where(and(eq(schema.auditEvents.claimId, claim.id), eq(schema.auditEvents.organizationId, orgId)))
         .orderBy(desc(schema.auditEvents.createdAt)),
     ]);
 
@@ -196,6 +214,22 @@ export async function PATCH(
       const now = new Date();
 
       if (body.action === "ASSIGN") {
+        if (body.assignedToUserId) {
+          const [member] = await tx
+            .select({ id: schema.memberships.id })
+            .from(schema.memberships)
+            .where(
+              and(
+                eq(schema.memberships.organizationId, session.organizationId),
+                eq(schema.memberships.userId, body.assignedToUserId),
+                eq(schema.memberships.status, "ACTIVE")
+              )
+            )
+            .limit(1);
+          if (!member) {
+            return { invalidAssignee: true as const };
+          }
+        }
         const [res] = await tx
           .update(schema.claims)
           .set({
@@ -359,6 +393,12 @@ export async function PATCH(
 
     if (!updated) {
       return NextResponse.json({ error: "Dossier introuvable." }, { status: 404 });
+    }
+    if ("invalidAssignee" in updated) {
+      return NextResponse.json(
+        { error: "L'utilisateur assigné n'appartient pas à cette organisation." },
+        { status: 400 }
+      );
     }
     return NextResponse.json({ claim: updated });
   } catch (err) {

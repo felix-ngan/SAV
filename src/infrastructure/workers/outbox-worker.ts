@@ -33,24 +33,42 @@ function buildEmailBody(eventType: string, payload: Record<string, unknown>): st
 /**
  * Atomic non-blocking Outbox processor using PostgreSQL FOR UPDATE SKIP LOCKED.
  */
-export async function processOutboxBatch(limit = 20): Promise<{
+export async function processOutboxBatch(
+  limit = 20,
+  organizationId?: string
+): Promise<{
   processed: number;
   sent: number;
   failed: number;
 }> {
   const db = await ensureDbReady();
-  const claimed = await db.execute(sql`
-    UPDATE outbox_events
-    SET status = 'PROCESSING', attempts = attempts + 1
-    WHERE id IN (
-      SELECT id FROM outbox_events
-      WHERE status = 'PENDING' AND next_retry_at <= now()
-      ORDER BY created_at ASC
-      LIMIT ${limit}
-      FOR UPDATE SKIP LOCKED
-    )
-    RETURNING id, event_type, recipient_email, subject, payload_json, attempts
-  `);
+  const claimed = organizationId
+    ? await db.execute(sql`
+        UPDATE outbox_events
+        SET status = 'PROCESSING', attempts = attempts + 1
+        WHERE id IN (
+          SELECT id FROM outbox_events
+          WHERE status = 'PENDING'
+            AND next_retry_at <= now()
+            AND organization_id = ${organizationId}::uuid
+          ORDER BY created_at ASC
+          LIMIT ${limit}
+          FOR UPDATE SKIP LOCKED
+        )
+        RETURNING id, event_type, recipient_email, subject, payload_json, attempts
+      `)
+    : await db.execute(sql`
+        UPDATE outbox_events
+        SET status = 'PROCESSING', attempts = attempts + 1
+        WHERE id IN (
+          SELECT id FROM outbox_events
+          WHERE status = 'PENDING' AND next_retry_at <= now()
+          ORDER BY created_at ASC
+          LIMIT ${limit}
+          FOR UPDATE SKIP LOCKED
+        )
+        RETURNING id, event_type, recipient_email, subject, payload_json, attempts
+      `);
 
   const rows = (claimed.rows ?? []) as Array<{
     id: string;

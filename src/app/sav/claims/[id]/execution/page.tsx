@@ -29,22 +29,31 @@ export default async function ClaimExecutionPage(context: {
 
   if (!claim) notFound();
 
+  const orgId = session.organizationId;
   const [items, decisionsList, actions, costs] = await Promise.all([
-    db.select().from(schema.claimItems).where(eq(schema.claimItems.claimId, claim.id)),
+    db
+      .select()
+      .from(schema.claimItems)
+      .where(and(eq(schema.claimItems.claimId, claim.id), eq(schema.claimItems.organizationId, orgId))),
     db
       .select()
       .from(schema.decisions)
-      .where(eq(schema.decisions.claimId, claim.id))
+      .where(and(eq(schema.decisions.claimId, claim.id), eq(schema.decisions.organizationId, orgId)))
       .orderBy(desc(schema.decisions.versionNo)),
     db
       .select()
       .from(schema.resolutionActions)
-      .where(eq(schema.resolutionActions.claimId, claim.id))
+      .where(
+        and(
+          eq(schema.resolutionActions.claimId, claim.id),
+          eq(schema.resolutionActions.organizationId, orgId)
+        )
+      )
       .orderBy(desc(schema.resolutionActions.createdAt)),
     db
       .select()
       .from(schema.claimCosts)
-      .where(eq(schema.claimCosts.claimId, claim.id))
+      .where(and(eq(schema.claimCosts.claimId, claim.id), eq(schema.claimCosts.organizationId, orgId)))
       .orderBy(desc(schema.claimCosts.createdAt)),
   ]);
 

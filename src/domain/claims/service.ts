@@ -394,6 +394,15 @@ export async function recordDecision(params: {
     );
   }
 
+  const normalizedOutcome = params.decisionType === "REJECT" ? "REJECTED" : params.outcome;
+  if (params.decisionType !== "REJECT" && normalizedOutcome === "REJECTED") {
+    throw new DomainError(
+      "INVALID_DECISION_OUTCOME",
+      400,
+      "Pour un refus, utilisez le type de décision REJECT."
+    );
+  }
+
   return withOrgTransaction(params.organizationId, async (tx) => {
     // SAV-07: Lock the claim row and enforce optimistic concurrency version
     await tx.execute(
@@ -436,13 +445,21 @@ export async function recordDecision(params: {
 
     const lastDecision = previousDecisions[0] ?? null;
 
+    const [orgRow] = await tx
+      .select({ defaultCurrency: schema.organizations.defaultCurrency })
+      .from(schema.organizations)
+      .where(eq(schema.organizations.id, params.organizationId))
+      .limit(1);
+
     const needsSecondApproval =
-      params.outcome === "APPROVED" &&
+      normalizedOutcome === "APPROVED" &&
       requiresSecondApproval({
         role: params.actorRole,
         decisionCeiling: params.decisionCeiling,
         orgDualValidationThreshold: params.orgDualValidationThreshold,
         amount: params.amount,
+        currency: params.currency,
+        orgCurrency: orgRow?.defaultCurrency ?? "EUR",
       });
 
     const approvalState = needsSecondApproval ? "PENDING_SECOND_APPROVAL" : "FINAL";
@@ -919,9 +936,23 @@ export async function resolveClaim(params: {
       );
     }
 
-    const requiredProof = getRequiredExecutionProofForDecision(
-      latestDecision.decisionType as DecisionType
-    );
+    const requiredProof =
+      latestDecision.outcome === "APPROVED"
+        ? getRequiredExecutionProofForDecision(latestDecision.decisionType as DecisionType)
+        : null;
+
+    if (
+      latestDecision.outcome === "APPROVED" &&
+      latestDecision.decisionType === "REPLACEMENT" &&
+      claim.shippingAddressChanged &&
+      !claim.shippingAddressVerifiedAt
+    ) {
+      throw new DomainError(
+        "ADDRESS_REVERIFICATION_REQUIRED",
+        422,
+        "Impossible de clôturer le remplacement tant que le changement d'adresse n'est pas revérifié."
+      );
+    }
 
     if (requiredProof) {
       const [proof] = await tx
@@ -931,6 +962,7 @@ export async function resolveClaim(params: {
           and(
             eq(schema.resolutionActions.organizationId, params.organizationId),
             eq(schema.resolutionActions.claimId, claim.id),
+            eq(schema.resolutionActions.decisionId, latestDecision.id),
             eq(schema.resolutionActions.actionType, requiredProof)
           )
         )
@@ -940,7 +972,7 @@ export async function resolveClaim(params: {
         throw new DomainError(
           "EXECUTION_PROOF_REQUIRED",
           422,
-          `Preuve d'exécution (${requiredProof}) obligatoire avant de marquer ce dossier comme résolu.`
+          `Preuve d'exécution (${requiredProof}) liée à la décision courante obligatoire avant de marquer ce dossier comme résolu.`
         );
       }
     }
@@ -1165,6 +1197,21 @@ export async function recordClaimCost(params: {
   }
 
   return withOrgTransaction(params.organizationId, async (tx) => {
+    const [claim] = await tx
+      .select({ id: schema.claims.id })
+      .from(schema.claims)
+      .where(
+        and(
+          eq(schema.claims.id, params.claimId),
+          eq(schema.claims.organizationId, params.organizationId)
+        )
+      )
+      .limit(1);
+
+    if (!claim) {
+      throw new DomainError("CLAIM_NOT_FOUND", 404, "Dossier introuvable dans cette organisation.");
+    }
+
     const [cost] = await tx
       .insert(schema.claimCosts)
       .values({

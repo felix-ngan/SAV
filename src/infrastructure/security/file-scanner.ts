@@ -21,8 +21,8 @@ export interface FileScanResult {
 export function detectRealMimeType(buffer: Buffer): string | null {
   if (buffer.length < 4) return null;
 
-  // PDF: %PDF-
   if (
+    buffer.length >= 5 &&
     buffer[0] === 0x25 &&
     buffer[1] === 0x50 &&
     buffer[2] === 0x44 &&
@@ -32,12 +32,10 @@ export function detectRealMimeType(buffer: Buffer): string | null {
     return "application/pdf";
   }
 
-  // JPEG: FF D8 FF
   if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
     return "image/jpeg";
   }
 
-  // PNG: 89 50 4E 47 0D 0A 1A 0A
   if (
     buffer.length >= 8 &&
     buffer[0] === 0x89 &&
@@ -55,12 +53,10 @@ export function detectRealMimeType(buffer: Buffer): string | null {
   return null;
 }
 
-function containsDangerousSignature(buffer: Buffer): string | null {
-  // Windows PE executable (MZ)
+function containsDangerousSignature(buffer: Buffer, detectedMimeType: string | null): string | null {
   if (buffer.length >= 2 && buffer[0] === 0x4d && buffer[1] === 0x5a) {
     return "Exécutable PE (MZ) interdit";
   }
-  // ELF executable
   if (
     buffer.length >= 4 &&
     buffer[0] === 0x7f &&
@@ -70,7 +66,6 @@ function containsDangerousSignature(buffer: Buffer): string | null {
   ) {
     return "Exécutable ELF interdit";
   }
-  // ZIP / archive (PK\x03\x04)
   if (
     buffer.length >= 4 &&
     buffer[0] === 0x50 &&
@@ -81,12 +76,19 @@ function containsDangerousSignature(buffer: Buffer): string | null {
     return "Archive ZIP/Office active interdite";
   }
 
-  const headText = buffer.subarray(0, Math.min(buffer.length, 4096)).toString("latin1");
-  if (headText.includes(EICAR_SIGNATURE)) {
+  // Full-buffer scan (bounded by MAX_ATTACHMENT_BYTES = 15 MB) so post-4KB payloads cannot evade detection
+  const fullText = buffer.toString("latin1");
+  if (fullText.includes(EICAR_SIGNATURE)) {
     return "Signature antimalware EICAR détectée";
   }
-  if (/<script[\s>]|<svg[\s>]|<!doctype\s+html|<html[\s>]/i.test(headText)) {
+  if (/<script[\s>]|<svg[\s>]|<!doctype\s+html|<html[\s>]/i.test(fullText)) {
     return "Contenu actif HTML/SVG/Script interdit";
+  }
+  if (
+    detectedMimeType === "application/pdf" &&
+    /\/(JavaScript|JS|OpenAction|Launch|EmbeddedFile)\b/.test(fullText)
+  ) {
+    return "Contenu actif PDF (JavaScript/OpenAction/Launch/EmbeddedFile) interdit";
   }
 
   return null;
@@ -98,7 +100,16 @@ async function scanWithClamAvIfConfigured(buffer: Buffer): Promise<string | null
   const port = Number.parseInt(process.env.CLAMD_PORT ?? "3310", 10);
 
   return new Promise((resolve) => {
-    const socket = net.createConnection({ host, port, timeout: 10_000 });
+    let settled = false;
+    const finish = (finding: string | null) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve(finding);
+    };
+
+    const socket = net.createConnection({ host, port });
+    socket.setTimeout(10_000);
     let response = "";
 
     socket.on("connect", () => {
@@ -122,14 +133,22 @@ async function scanWithClamAvIfConfigured(buffer: Buffer): Promise<string | null
 
     socket.on("end", () => {
       if (response.includes("FOUND")) {
-        resolve(`ClamAV malware détecté : ${response.trim()}`);
+        finish(`ClamAV malware détecté : ${response.trim()}`);
+      } else if (response.includes("OK")) {
+        finish(null);
       } else {
-        resolve(null);
+        // Fail closed on unexpected/empty ClamAV reply
+        finish("Analyse ClamAV incomplète — fichier refusé par précaution.");
       }
     });
 
-    socket.on("error", () => {
-      resolve(null);
+    socket.on("timeout", () => {
+      finish("Délai dépassé lors de l'analyse ClamAV — fichier refusé par précaution.");
+    });
+
+    socket.on("error", (err) => {
+      // Fail closed when ClamAV is configured but unreachable
+      finish(`Scanner ClamAV indisponible (${err.message}) — fichier bloqué en quarantaine.`);
     });
   });
 }
@@ -149,12 +168,12 @@ export async function scanAttachmentBuffer(
     };
   }
 
-  const dangerous = containsDangerousSignature(buffer);
+  const detectedMimeType = detectRealMimeType(buffer);
+  const dangerous = containsDangerousSignature(buffer, detectedMimeType);
   if (dangerous) {
     return { status: "REJECTED", detectedMimeType: null, detail: dangerous };
   }
 
-  const detectedMimeType = detectRealMimeType(buffer);
   if (!detectedMimeType || !ALLOWED_MIME_TYPES.has(detectedMimeType)) {
     return {
       status: "REJECTED",
@@ -163,11 +182,17 @@ export async function scanAttachmentBuffer(
     };
   }
 
-  if (declaredMimeType && ALLOWED_MIME_TYPES.has(declaredMimeType) && declaredMimeType !== detectedMimeType) {
+  // Reject any non-empty declared MIME type that disagrees with real detected type (except generic octet-stream)
+  const normalizedDeclared = declaredMimeType.trim().toLowerCase();
+  if (
+    normalizedDeclared &&
+    normalizedDeclared !== "application/octet-stream" &&
+    normalizedDeclared !== detectedMimeType
+  ) {
     return {
       status: "REJECTED",
       detectedMimeType,
-      detail: `Incohérence MIME : déclaré ${declaredMimeType}, détecté ${detectedMimeType}.`,
+      detail: `Incohérence MIME : déclaré ${normalizedDeclared}, détecté ${detectedMimeType}.`,
     };
   }
 

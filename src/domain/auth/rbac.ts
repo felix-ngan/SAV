@@ -134,8 +134,18 @@ export function requiresSecondApproval(params: {
   decisionCeiling: string | null;
   orgDualValidationThreshold: string;
   amount: number | null;
+  currency?: string;
+  orgCurrency?: string;
 }): boolean {
   if (params.amount === null || params.amount <= 0) return false;
+  // Never bypass dual approval when decision currency differs from organization's threshold currency
+  if (
+    params.currency &&
+    params.orgCurrency &&
+    params.currency.toUpperCase() !== params.orgCurrency.toUpperCase()
+  ) {
+    return true;
+  }
   const orgThreshold = Number.parseFloat(params.orgDualValidationThreshold);
   if (Number.isFinite(orgThreshold) && params.amount > orgThreshold) {
     return true;

@@ -5,6 +5,7 @@ import { ensureDbReady } from "@/infrastructure/db/client";
 import * as schema from "@/infrastructure/db/schema";
 import { verifyPortalToken } from "@/infrastructure/auth/portal-auth";
 import { createClaim } from "@/domain/claims/service";
+import { checkRateLimit } from "@/infrastructure/security/rate-limit";
 import { handleApiError } from "../../../_helpers";
 
 const portalClaimSchema = z.object({
@@ -52,11 +53,19 @@ export async function POST(
     }
 
     let verifiedOrderId: string | null = null;
+    let effectiveCustomerEmail = body.customerEmail;
+
     if (!body.manualOrderReview) {
       if (!body.orderToken) {
         return NextResponse.json(
           { error: "Vérification de commande requise avant dépôt." },
           { status: 401 }
+        );
+      }
+      if (!body.orderLineId) {
+        return NextResponse.json(
+          { error: "Sélection de la ligne d'article obligatoire pour une commande vérifiée." },
+          { status: 400 }
         );
       }
       const tokenRow = await verifyPortalToken(body.orderToken, "ORDER_SUBMISSION");
@@ -67,15 +76,26 @@ export async function POST(
         );
       }
       verifiedOrderId = tokenRow.orderId;
+      // Bind claim email strictly to the OTP-verified email
+      effectiveCustomerEmail = tokenRow.email;
+    } else {
+      const ip = req.headers.get("x-forwarded-for") ?? "local";
+      const limit = checkRateLimit(`portal-manual:${org.id}:${ip}`, 5, 10 * 60_000);
+      if (!limit.allowed) {
+        return NextResponse.json(
+          { error: "Trop de demandes manuelles. Veuillez patienter avant de réessayer." },
+          { status: 429, headers: { "Retry-After": String(limit.retryAfterSeconds) } }
+        );
+      }
     }
 
     const result = await createClaim({
       organizationId: org.id,
       idempotencyKey,
       orderId: verifiedOrderId,
-      orderLineId: verifiedOrderId ? body.orderLineId ?? null : null,
+      orderLineId: verifiedOrderId ? body.orderLineId! : null,
       quantityClaimed: body.quantityClaimed,
-      customerEmail: body.customerEmail,
+      customerEmail: effectiveCustomerEmail,
       customerName: body.customerName,
       productNameFallback: body.productNameFallback,
       manualOrderReference: body.manualOrderReview ? body.manualOrderReference : undefined,

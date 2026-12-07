@@ -29,33 +29,46 @@ export default async function ClaimDossierPage(context: {
 
   if (!claim) notFound();
 
+  const orgId = session.organizationId;
   const [items, orderRows, policyRows, attachmentsList, messagesList, timeline, members] =
     await Promise.all([
-      db.select().from(schema.claimItems).where(eq(schema.claimItems.claimId, claim.id)),
+      db
+        .select()
+        .from(schema.claimItems)
+        .where(and(eq(schema.claimItems.claimId, claim.id), eq(schema.claimItems.organizationId, orgId))),
       claim.orderId
-        ? db.select().from(schema.orders).where(eq(schema.orders.id, claim.orderId)).limit(1)
+        ? db
+            .select()
+            .from(schema.orders)
+            .where(and(eq(schema.orders.id, claim.orderId), eq(schema.orders.organizationId, orgId)))
+            .limit(1)
         : Promise.resolve([]),
       claim.policyVersionId
         ? db
             .select()
             .from(schema.policyVersions)
-            .where(eq(schema.policyVersions.id, claim.policyVersionId))
+            .where(
+              and(
+                eq(schema.policyVersions.id, claim.policyVersionId),
+                eq(schema.policyVersions.organizationId, orgId)
+              )
+            )
             .limit(1)
         : Promise.resolve([]),
       db
         .select()
         .from(schema.attachments)
-        .where(eq(schema.attachments.claimId, claim.id))
+        .where(and(eq(schema.attachments.claimId, claim.id), eq(schema.attachments.organizationId, orgId)))
         .orderBy(desc(schema.attachments.createdAt)),
       db
         .select()
         .from(schema.messages)
-        .where(eq(schema.messages.claimId, claim.id))
+        .where(and(eq(schema.messages.claimId, claim.id), eq(schema.messages.organizationId, orgId)))
         .orderBy(asc(schema.messages.createdAt)),
       db
         .select()
         .from(schema.auditEvents)
-        .where(eq(schema.auditEvents.claimId, claim.id))
+        .where(and(eq(schema.auditEvents.claimId, claim.id), eq(schema.auditEvents.organizationId, orgId)))
         .orderBy(desc(schema.auditEvents.createdAt)),
       db
         .select({
@@ -65,7 +78,7 @@ export default async function ClaimDossierPage(context: {
         })
         .from(schema.memberships)
         .innerJoin(schema.users, eq(schema.users.id, schema.memberships.userId))
-        .where(eq(schema.memberships.organizationId, session.organizationId)),
+        .where(eq(schema.memberships.organizationId, orgId)),
     ]);
 
   const primaryItem = items[0];
