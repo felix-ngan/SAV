@@ -1,0 +1,14 @@
+node_modules/
+.next/
+out/
+.vercel/
+.sav-data/
+.sav-storage/
+.env
+.env.local
+.env.*.local
+*.log
+.DS_Store
+coverage/
+*.tsbuildinfo
+
